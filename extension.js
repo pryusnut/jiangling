@@ -5144,24 +5144,23 @@ game.import("extension", function (lib, game, ui, get, ai, _status) {
 					name: "武圣",
 					forced: false,
 					locked: true,
-					prompt2: "令此【杀】伤害基数+1~2",
+					prompt2: "令此伤害+1~2",
 					filter: function (event, player) {
+						if (!event.card || event.card.name !== "sha" || !player.isPhaseUsing()) {
+							return false;
+						}
 						var numa = Math.random();
-						var card = event.card;
-						return card.name === "sha" && numa < 0.74 && player.isPhaseUsing();
+						return numa < 0.74;
 					},
-					trigger: { player: "useCard" },
+					trigger: { source: "damageBegin1" },
 					content: function () {
 						lib.jlX.playVoice("voice/" + event.name + "1");
 
 						var numb = [1, 2].randomGet();
-						trigger.baseDamage += numb;
+						trigger.num += numb;
 					},
 					check: function (event, player) {
-						return (
-							Array.isArray(event.targets) &&
-							event.targets.some(t => get.attitude(player, t) <= 0)
-						);
+						return get.attitude(player, event.player) <= 0;
 					},
 				},
 				yijue: {
