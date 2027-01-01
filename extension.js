@@ -960,7 +960,7 @@ game.import("extension", function (lib, game, ui, get, ai, _status) {
 			'<span style="color:#FFD700;font-size:18px">' + info.name + "</span>" +
 			'<span style="font-size:15px">(' + jlDetailGradeHTML(key) + ")</span><br>" +
 			'<img src="' + layoutPath + "image/character_half/jl_imga_" + key + '.png" ' +
-			'style="width:186px;max-width:100%;margin:6px 0 2px">';
+			'width="186" height="165" style="width:186px;max-width:100%;height:auto;margin:6px 0 2px">';
 		for (var s in info.skill) {
 			html +=
 				'<span style="display:block;font-size:15px;line-height:22px;margin-top:6px">' +
@@ -1034,20 +1034,38 @@ game.import("extension", function (lib, game, ui, get, ai, _status) {
 		if (node.jlDetailBound) return;
 		node.jlDetailBound = true;
 		var timer = null;
+		var blocker = null;
+		var releaseTimer = null;
+		var safetyTimer = null;
+		var cleanupBlocker = function () {
+			if (releaseTimer) {
+				clearTimeout(releaseTimer);
+				releaseTimer = null;
+			}
+			if (safetyTimer) {
+				clearTimeout(safetyTimer);
+				safetyTimer = null;
+			}
+			if (blocker && typeof document != "undefined" && document.removeEventListener) {
+				document.removeEventListener("click", blocker, true);
+			}
+			blocker = null;
+		};
 		var start = function () {
 			if (timer) clearTimeout(timer);
+			cleanupBlocker();
 			timer = setTimeout(function () {
 				timer = null;
 				if (typeof document != "undefined" && document.addEventListener) {
-					var blocker = function (e) {
+					blocker = function (e) {
 						if (!e || !e.target || !node.contains || !node.contains(e.target)) return;
 						e.stopPropagation();
 						e.preventDefault();
+						cleanupBlocker();
 					};
 					document.addEventListener("click", blocker, true);
-					setTimeout(function () {
-						document.removeEventListener("click", blocker, true);
-					}, 700);
+					// 兜底回收：防止松开事件未触发导致捕获监听长期残留
+					safetyTimer = setTimeout(cleanupBlocker, 5000);
 				}
 				showJlDetail(key);
 			}, 500);
@@ -1056,6 +1074,10 @@ game.import("extension", function (lib, game, ui, get, ai, _status) {
 			if (timer) {
 				clearTimeout(timer);
 				timer = null;
+			}
+			// 松开后再开始 700ms 解绑倒计时，避免长按超过 1200ms 时拦截器提前失效
+			if (blocker && !releaseTimer) {
+				releaseTimer = setTimeout(cleanupBlocker, 700);
 			}
 		};
 		node.addEventListener("mousedown", start);
@@ -1078,6 +1100,12 @@ game.import("extension", function (lib, game, ui, get, ai, _status) {
 		layoutPath: layoutPath,
 		playVoice: jlPlayVoice,
 		conf: conf,
+		liveCard: function (card) {
+			return liveCard(card);
+		},
+		resolveJlKey: function (key) {
+			return resolveJlKey(key);
+		},
 		xfItems: XF_ITEMS,
 		// 响应式排布判定（暴露出来便于打桩覆盖边界）
 		pickPerRow: pickPerRow,
@@ -1187,17 +1215,37 @@ game.import("extension", function (lib, game, ui, get, ai, _status) {
 		const points = LEVEL_POINTS[level] || 0;
 		// 等阶附加特权：四阶初始手牌+1；五阶初始手牌+2、体力上限+1
 		player.storage.jlStartDraw = level == "5" ? 2 : level == "4" ? 1 : 0;
+		player.storage._lvJlInitName = player.name;
 		if (level == "5") {
+			player.storage._lvJlMaxHpBonus = 1;
 			player.maxHp += 1;
 			player.hp += 1;
+			if (typeof player.update == "function") player.update();
 		}
 		if (points < 15) return;
 		player.storage.levelPoint = points;
 		player.addSkill("levelBuffXf");
 	};
+	// 解析「随机将灵 / 随机特定等级将灵」选项键（如 random / random_s）
+	const resolveJlKey = function (key) {
+		if (!key || key == "nothing") return "";
+		if (key == "random") {
+			const all = Object.keys(jlname);
+			return all.length ? all[Math.floor(Math.random() * all.length)] : "";
+		}
+		const match = /^random_([a-z])$/.exec(String(key));
+		if (match) {
+			const grade = match[1];
+			const pool = Object.keys(jlname).filter(function (k) {
+				return (jlQuality[k] || "a") == grade;
+			});
+			return pool.length ? pool[Math.floor(Math.random() * pool.length)] : "";
+		}
+		return jlname[key] ? key : "";
+	};
 	const getJlSkill = function (key) {
-		if (!key || key == "nothing" || !jlname[key]) return "";
-		return "jl_" + key;
+		const realKey = resolveJlKey(key);
+		return realKey ? "jl_" + realKey : "";
 	};
 
 	//-------------------------- 新将灵辅助 --------------------------
@@ -1380,6 +1428,7 @@ game.import("extension", function (lib, game, ui, get, ai, _status) {
 					game.pause();
 					game.countChoose();
 					setTimeout(function () {
+						if (_status.event !== event || event.finished) return;
 						_status.imchoosing = false;
 						event._result = {
 							bool: true,
@@ -1469,7 +1518,7 @@ game.import("extension", function (lib, game, ui, get, ai, _status) {
 					};
 					event.control = ui.create.control("回复", "减伤", "加伤", "摸牌", function (link) {
 						var event = _status.event;
-						if (event.finishedx.contains(link)) return;
+						if (event.finishedx.includes(link)) return;
 						if (link == "减伤" && event.status["回复"] < 1) {
 							showTip("需先激活【" + lib.jlX.xfItems[0].name + "】");
 							return;
@@ -1538,12 +1587,14 @@ game.import("extension", function (lib, game, ui, get, ai, _status) {
 					game.countChoose();
 				};
 				game.broadcastAll(createDialog, player, event.videoId);
-				if (event.isMine() || lib.jlX.conf("levelXinfFdAuto")) {
+				if (event.isMine()) {
 					chooseButton();
 				} else if (event.isOnline()) {
 					event.player.send(chooseButton, event.player);
 					event.player.wait();
 					game.pause();
+				} else if (lib.jlX.conf("levelXinfFdAuto") && player.isFriendOf(lib.jlX.me || game.me)) {
+					chooseButton();
 				} else {
 					switchToAuto();
 				}
@@ -1570,8 +1621,9 @@ game.import("extension", function (lib, game, ui, get, ai, _status) {
 				name: "等阶特权",
 				content: function (event, player) {
 					var storage = [];
+					var buff = player.storage.levelBuffXf_buff || [];
 					for (var i = 0; i < 4; i++) {
-						if (player.storage.levelBuffXf_buff[i]) storage[i] = player.storage.levelBuffXf_buff[i];
+						if (buff[i]) storage[i] = buff[i];
 						else storage[i] = 0;
 					}
 					return (
@@ -1617,7 +1669,7 @@ game.import("extension", function (lib, game, ui, get, ai, _status) {
 					prompt2: "令受到的伤害-1",
 					filter: function (event, player) {
 						var numa = Math.random();
-						return numa <= player.storage.levelBuffXf_buff[1];
+						return numa < player.storage.levelBuffXf_buff[1];
 					},
 					trigger: { player: "damageBegin4" },
 					content: function () {
@@ -1634,7 +1686,7 @@ game.import("extension", function (lib, game, ui, get, ai, _status) {
 					prompt2: "自己回合内造成伤害+1",
 					filter: function (event, player) {
 						var numa = Math.random();
-						return _status.currentPhase == player && numa <= player.storage.levelBuffXf_buff[2];
+						return _status.currentPhase == player && numa < player.storage.levelBuffXf_buff[2];
 					},
 					trigger: { source: "damageBegin1" },
 					content: function () {
@@ -1655,7 +1707,7 @@ game.import("extension", function (lib, game, ui, get, ai, _status) {
 					prompt2: "摸牌阶段额外摸一张牌",
 					filter: function (event, player) {
 						var numa = Math.random();
-						return numa <= player.storage.levelBuffXf_buff[3];
+						return numa < player.storage.levelBuffXf_buff[3];
 					},
 					// 不加 !event.numFixed：替换型摸牌技能（突袭/偏宠）归零后仍需额外摸一张
 					trigger: { player: "phaseDrawBegin2" },
@@ -1803,7 +1855,6 @@ game.import("extension", function (lib, game, ui, get, ai, _status) {
 					audio: false,
 					forced: false,
 					locked: true,
-					frequent: true,
 					prompt2:
 						"准备阶段，你有85%的概率选择一项（每有一个受伤角色可多选一项）：1.对一名角色造成2点伤害；2.摸2~3张牌；3.本回合出牌阶段可以多使用3张【杀】；4.本回合手牌上限+4。",
 					trigger: {
@@ -2015,8 +2066,11 @@ game.import("extension", function (lib, game, ui, get, ai, _status) {
 						source: "damageBefore",
 					},
 					filter: function (event, player) {
+						if (!event.player || event.player == player || player.hasSkill("jl_caochun_count9")) {
+							return false;
+						}
 						var numa = Math.random();
-						return numa < 0.9 && !player.hasSkill("jl_caochun_count9");
+						return numa < 0.9;
 					},
 					content: function () {
 						"step 0";
@@ -2742,7 +2796,8 @@ game.import("extension", function (lib, game, ui, get, ai, _status) {
 
 							trigger.targets.addArray(result.targets);
 						} else {
-							player.storage.counttrigger.jl_huaman_mansi2--;
+							const stats = player.getStat("triggerSkill");
+							stats.jl_huaman_mansi2 = Math.max(0, (stats.jl_huaman_mansi2 || 0) - 1);
 							event.finish();
 						}
 					},
@@ -2995,6 +3050,7 @@ game.import("extension", function (lib, game, ui, get, ai, _status) {
 						while (cards.length < event.damage) {
 							const card = get.discardPile(function (card) {
 								return (
+									lib.jlX.liveCard(card) &&
 									get.type(card) === "basic" &&
 									!cards.includes(card)
 								);
@@ -3270,7 +3326,8 @@ game.import("extension", function (lib, game, ui, get, ai, _status) {
 								global: "useCardAfter",
 							});
 						} else {
-							player.storage.counttrigger.jl_caoying_lingren--;
+							const stats = player.getStat("triggerSkill");
+							stats.jl_caoying_lingren = Math.max(0, (stats.jl_caoying_lingren || 0) - 1);
 							event.finish();
 						}
 						("step 2");
@@ -3289,7 +3346,7 @@ game.import("extension", function (lib, game, ui, get, ai, _status) {
 					trigger: {
 						player: "useCardAfter",
 					},
-					frequent: true,
+					forced: true,
 					content: function () {
 						game.countPlayer(function (current) {
 							if (current.hasSkill("jl_caoyingewss")) {
@@ -3442,6 +3499,7 @@ game.import("extension", function (lib, game, ui, get, ai, _status) {
 							if (card) list.push(card);
 							else {
 								var card = get.discardPile(function (card) {
+									if (!lib.jlX.liveCard(card)) return false;
 									if (get.type(card) != "trick") return false;
 									if (!list.includes(card)) return true;
 								});
@@ -3450,8 +3508,10 @@ game.import("extension", function (lib, game, ui, get, ai, _status) {
 						}
 						event.list = list;
 						player.gain(event.list, "gain2");
-						if (_status.currentPhase != player)
-							player.storage.counttrigger.jl_zhugeguo_qirang++;
+						if (_status.currentPhase != player) {
+							const stats = player.getStat("triggerSkill");
+							stats.jl_zhugeguo_qirang = (stats.jl_zhugeguo_qirang || 0) + 1;
+						}
 					},
 				},
 				count: {
@@ -3563,7 +3623,7 @@ game.import("extension", function (lib, game, ui, get, ai, _status) {
 					audio: false,
 					forced: false,
 					locked: true,
-					prompt2: "摸2张牌，获得伤害来源1~2张牌，再对伤害来源造成1点伤害。",
+					prompt2: "摸2张牌，获得伤害来源1~2张牌，再对伤害来源造成1~2点伤害。",
 					filter: function () {
 						var numa = Math.random();
 						return numa < 0.9;
@@ -3625,6 +3685,7 @@ game.import("extension", function (lib, game, ui, get, ai, _status) {
 									return "选项二";
 								if (get.attitude(player, trigger.player) > 0)
 									return "选项一";
+								return "cancel2";
 							});
 						("step 1");
 						if (result.control == "选项一") {
@@ -3738,7 +3799,10 @@ game.import("extension", function (lib, game, ui, get, ai, _status) {
 					},
 					check: function (event, player, card) {
 						if (event.card.name == "sha")
-							return get.attitude(player, event.target) <= 0;
+							return (
+								Array.isArray(event.targets) &&
+								event.targets.some(t => get.attitude(player, t) <= 0)
+							);
 						if (event.card.name == "tao") return true;
 					},
 				},
@@ -4258,6 +4322,7 @@ game.import("extension", function (lib, game, ui, get, ai, _status) {
 						"step 0";
 						player.gain(trigger.cards, "gain2");
 						var cardx = get.discardPile(function (card) {
+							if (!lib.jlX.liveCard(card)) return false;
 							if (card.name == "juedou") return true;
 						});
 						if (cardx) player.gain(cardx, "gain2");
@@ -4774,7 +4839,6 @@ game.import("extension", function (lib, game, ui, get, ai, _status) {
 					trigger: {
 						player: "phaseUseBegin",
 					},
-					frequent: true,
 					filter: function () {
 						return Math.random() <= 0.9;
 					},
@@ -4791,11 +4855,13 @@ game.import("extension", function (lib, game, ui, get, ai, _status) {
 						("step 2");
 						var cards = [];
 						player.getHistory("lose", function (evt) {
+							var huogongEvent = evt.getParent("useCard", true);
 							if (
 								evt.type == "discard" &&
-								evt.getParent(4).card &&
-								evt.getParent(4).card.name == "huogong" &&
-								evt.getParent(6).name == event.name
+								huogongEvent &&
+								huogongEvent.card &&
+								huogongEvent.card.name == "huogong" &&
+								huogongEvent.getParent(event.name, true) === event
 							)
 								cards.addArray(evt.cards);
 						});
@@ -5092,7 +5158,10 @@ game.import("extension", function (lib, game, ui, get, ai, _status) {
 						trigger.baseDamage += numb;
 					},
 					check: function (event, player) {
-						return get.attitude(player, event.target) <= 0;
+						return (
+							Array.isArray(event.targets) &&
+							event.targets.some(t => get.attitude(player, t) <= 0)
+						);
 					},
 				},
 				yijue: {
@@ -5135,7 +5204,8 @@ game.import("extension", function (lib, game, ui, get, ai, _status) {
 						trigger.target.addTempSkill("qinggang2");
 						trigger.target.storage.qinggang2.add(trigger.card);
 						trigger.target.markSkill("qinggang2");
-						player.getStat().card.sha--;
+						var statCard = player.getStat("card");
+						if (statCard && statCard.sha > 0) statCard.sha--;
 						("step 1");
 						player.removeSkill("jl_guanyu_buff");
 					},
@@ -5324,16 +5394,20 @@ game.import("extension", function (lib, game, ui, get, ai, _status) {
 			},
 			content: function () {
 				"step 0";
-				lib.jlX.playVoice("voice/jl_sundeng_kuangbi1");
+				event.voiced = false;
 				var num = [1, 2, 3].randomGet();
 				("step 1");
 
-				var card = get.cardPile(true, "discardPile");
+				var card = get.cardPile(function (card) {
+					return lib.jlX.liveCard(card);
+				}, "discardPile");
 				if (card) {
 					// 从弃牌堆获得：用 gain2 动画（牌从弃牌堆飞出）
 					player.gain(card, "gain2", "log");
-
-					lib.jlX.playVoice("voice/jl_sundeng_kuangbi1");
+					if (!event.voiced) {
+						event.voiced = true;
+						lib.jlX.playVoice("voice/jl_sundeng_kuangbi1");
+					}
 					num--;
 				} else {
 					game.log("弃牌堆没牌!");
@@ -5474,7 +5548,6 @@ game.import("extension", function (lib, game, ui, get, ai, _status) {
 			trigger: {
 				player: "damageBefore",
 			},
-			frequent: true,
 			forced: true,
 			content: function () {
 				var numb = [1, 2].randomGet();
@@ -6519,8 +6592,16 @@ game.import("extension", function (lib, game, ui, get, ai, _status) {
 	}
 
 	//-------------------------- 设置菜单 --------------------------
+	// 随机将灵选项（插在「无」下方；没有「无」的列表则置于最上方）
+	const jlRandomItems = {
+		random: "随机将灵",
+		random_s: '随机<span style="color:' + qualityColor.s + '">S</span>将灵',
+		random_a: '随机<span style="color:' + qualityColor.a + '">A</span>将灵',
+		random_b: '随机<span style="color:' + qualityColor.b + '">B</span>将灵',
+		random_c: '随机<span style="color:' + qualityColor.c + '">C</span>将灵',
+	};
 	// 队友/电脑出战将灵列表（不含“无”：是否启用由对应开关控制）
-	const jlItems = {};
+	const jlItems = Object.assign({}, jlRandomItems);
 	for (const key in jlname) {
 		jlItems[key] = jlHeadHTML(key) + jlname[key].name + "(" + jlQualityHTML(key) + ")";
 	}
@@ -6576,6 +6657,8 @@ game.import("extension", function (lib, game, ui, get, ai, _status) {
 				},
 				content: async function (event, trigger, player) {
 					if (!jlEnabled()) return;
+					if (player.storage._lvJlDeployed) return;
+					player.storage._lvJlDeployed = true;
 					applyLevel(player, lib.jlX.conf("levelChoose"));
 					if (lib.jlX.conf("jianglingMe") !== false) {
 						const skill = getJlSkill(lib.jlX.conf("jianglingChooseA"));
@@ -6596,6 +6679,8 @@ game.import("extension", function (lib, game, ui, get, ai, _status) {
 				},
 				content: async function (event, trigger, player) {
 					if (!jlEnabled()) return;
+					if (player.storage._lvJlDeployed) return;
+					player.storage._lvJlDeployed = true;
 					// 单人控制开启时我方由玩家全程操作，同侧其他角色视为“自己”，套用玩家设置
 					if (get.config("single_control")) {
 						applyLevel(player, lib.jlX.conf("levelChoose"));
@@ -6629,6 +6714,8 @@ game.import("extension", function (lib, game, ui, get, ai, _status) {
 				},
 				content: async function (event, trigger, player) {
 					if (!jlEnabled()) return;
+					if (player.storage._lvJlDeployed) return;
+					player.storage._lvJlDeployed = true;
 					if (lib.jlX.conf("levelAi")) applyLevel(player, lib.jlX.conf("levelChooseAi"));
 					if (lib.jlX.conf("jianglingAi")) {
 						const skill = getJlSkill(lib.jlX.conf("jianglingChooseAi"));
@@ -6636,6 +6723,81 @@ game.import("extension", function (lib, game, ui, get, ai, _status) {
 					}
 					const startDraw = player.storage.jlStartDraw || 0;
 					if (startDraw > 0) await player.draw(startDraw);
+				},
+			};
+			// 兜底补部署：接管在 gameStart 过程中由 addFellow 动态加入、或开局中途被 player.init 替换外壳的角色（如虎虎生威中的朱雀与玄武）
+			const deployLatePlayer = async function (target) {
+				if (jlEnabled() !== true || !target || !target.storage || target.storage._lvJlDeployed) return;
+				target.storage._lvJlDeployed = true;
+				const me = lib.jlX.me || game.me;
+				if (target == me) {
+					applyLevel(target, lib.jlX.conf("levelChoose"));
+					if (lib.jlX.conf("jianglingMe") !== false) {
+						const skill = getJlSkill(lib.jlX.conf("jianglingChooseA"));
+						if (skill) target.addSkill(skill);
+					}
+				} else if (target.isFriendOf(me)) {
+					if (get.config("single_control")) {
+						applyLevel(target, lib.jlX.conf("levelChoose"));
+						if (lib.jlX.conf("jianglingMe") !== false) {
+							const index = [me].concat(me.getFriends()).indexOf(target);
+							const chooseKey = index <= 0 ? "jianglingChooseA" : index == 1 ? "jianglingChooseB" : "jianglingChooseC";
+							const skill = getJlSkill(lib.jlX.conf(chooseKey));
+							if (skill) target.addSkill(skill);
+						}
+					} else {
+						if (lib.jlX.conf("levelFd")) applyLevel(target, lib.jlX.conf("levelChooseFd"));
+						if (lib.jlX.conf("jianglingFd")) {
+							const skill = getJlSkill(lib.jlX.conf("jianglingChooseFd"));
+							if (skill) target.addSkill(skill);
+						}
+					}
+				} else {
+					if (lib.jlX.conf("levelAi")) applyLevel(target, lib.jlX.conf("levelChooseAi"));
+					if (lib.jlX.conf("jianglingAi")) {
+						const skill = getJlSkill(lib.jlX.conf("jianglingChooseAi"));
+						if (skill) target.addSkill(skill);
+					}
+				}
+				if (target.hasSkill("levelBuffXf") && !target.storage.levelBuffXf_buff && lib.skill.levelBuffXf) {
+					const next = game.createEvent("levelBuffXf");
+					next.player = target;
+					next.setContent(lib.skill.levelBuffXf.content);
+					await next;
+				}
+				const startDraw = target.storage.jlStartDraw || 0;
+				if (startDraw > 0) await target.draw(startDraw);
+			};
+			lib.skill._lvJlSweep = {
+				lastDo: true,
+				trigger: { global: ["gameStart", "gameDrawEnd", "phaseBefore"] },
+				forced: true,
+				popup: false,
+				filter: function (event, player) {
+					return jlEnabled() === true && Array.isArray(game.players) && game.players.length > 0 && player == game.players[0];
+				},
+				content: async function (event, trigger, player) {
+					if (jlEnabled() !== true) return;
+					const isGameStart = trigger && trigger.name == "gameStart" || (event && event.triggername == "gameStart");
+					for (const current of (game.players || []).slice(0)) {
+						if (!current || !current.storage) continue;
+						// 若角色在 gameStart 过程中被 player.init 替换外壳（如玄武），补回被重置的五阶体力上限+1
+						if (
+							isGameStart &&
+							current.storage._lvJlDeployed &&
+							current.storage._lvJlMaxHpBonus &&
+							current.storage._lvJlInitName &&
+							current.storage._lvJlInitName !== current.name
+						) {
+							current.storage._lvJlInitName = current.name;
+							current.maxHp += current.storage._lvJlMaxHpBonus;
+							current.hp += current.storage._lvJlMaxHpBonus;
+							if (typeof current.update == "function") current.update();
+						}
+						if (!current.storage._lvJlDeployed) {
+							await deployLatePlayer(current);
+						}
+					}
 				},
 			};
 		},
@@ -6790,7 +6952,7 @@ game.import("extension", function (lib, game, ui, get, ai, _status) {
 				intro:
 					"设置电脑武将的等阶（新服五阶体系）按等阶获得可分配特权点数：<br><li>一阶：0点。<br><li>二阶：10点。<br><li>三阶：30点。<br><li>四阶：60点、初始手牌+1。<br><li>五阶：110点、初始手牌+2、体力上限+1。<br>特权：重获生机、免减一伤（需重获生机≥1）、武力盖世、粮多牌足（需武力盖世≥1）。",
 				init: "5",
-				item: { "1": "一阶(0点)", "2": "二阶(10点)", "3": "三阶(30点)", "4": "四阶(60点)", "5": "五阶(110点)" },
+				item: Object.assign({}, levelItem),
 			},
 		},
 		help: {},
@@ -6798,9 +6960,9 @@ game.import("extension", function (lib, game, ui, get, ai, _status) {
 			character: { character: {}, translate: {} },
 			card: { card: {}, translate: {}, list: [] },
 			skill: { skill: jlSkillList, translate: jlTranslate },
-			version: "0.9.0beta",
+			version: "0.9.1beta",
 			intro: "<font color = #F82828>本扩展开源免费，严禁倒卖！</font>",
-			author: "pryusnut<br>原作者：Rebbit、失名、ankhspirit等<br>版本：0.9.0beta",
+			author: "pryusnut<br>原作者：Rebbit、失名、ankhspirit等<br>版本：0.9.1beta",
 		},
 		files: { character: [], card: [], skill: [] },
 	};

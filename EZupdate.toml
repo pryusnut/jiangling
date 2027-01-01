@@ -1,0 +1,13 @@
+[basic]
+schema = 1
+version = "0.9.1beta"
+
+[[sources]]
+id = "github"
+type = "github-release"
+url = "https://github.com/pryusnut/jiangling"
+role = "release"
+
+[delivery]
+mode = "auto"
+forceHash = true
